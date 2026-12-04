@@ -1,0 +1,155 @@
+SOURCE CODE
+1.	DATA PREPROCESSING (backend/preprocessing.py)
+import pandas as pd
+# Load the voter dataset input_file = "dataset/voters.csv"
+output_file = "dataset/cleaned_voters.csv" voters = pd.read_csv(input_file)
+print("===== BEFORE PREPROCESSING =====")
+print("Number of records:", len(voters)) print("\nMissing values:") print(voters.isnull().sum())
+# Remove completely duplicated rows voters = voters.drop_duplicates()
+# Clean text columns
+text_columns = ["name", "gender", "address", "constituency", "voting_status"] for column in text_columns:
+voters[column] = voters[column].astype(str).str.strip().str.lower() # Standardize date format
+voters["date_of_birth"] = pd.to_datetime( voters["date_of_birth"], errors="coerce"
+).dt.strftime("%Y-%m-%d")
+# Remove records with missing essential values essential_columns = [
+"voter_id", "name", "date_of_birth", "address", "constituency"
+ 
+
+]
+voters = voters.dropna(subset=essential_columns) # Save cleaned dataset
+voters.to_csv(output_file, index=False) print("\n===== AFTER PREPROCESSING =====")
+print("Number of records:", len(voters)) print("\nCleaned sample:") print(voters.head())
+print("\nCleaned dataset saved as:") print(output_file)
+2.	RISK REPORT GENERATION (backend/risk_report.py)
+import pandas as pd
+from difflib import SequenceMatcher def similarity(a, b):
+return SequenceMatcher(None, str(a), str(b)).ratio() def generate_risk_report():
+voters = pd.read_csv("dataset/cleaned_voters.csv") death_registry = pd.read_csv("dataset/death_registry.csv") report = []
+for i in range(len(voters)): voter = voters.iloc[i] duplicate = False deceased = False already_voted = False # Already voted check
+if str(voter["voting_status"]).strip().lower() == "yes": already_voted = True
+# Deceased check
+for j in range(len(death_registry)): name_match = (
+str(voter["name"]).strip().lower()
+ 
+
+== str(death_registry.iloc[j]["name"]).strip().lower()
+)
+dob_match = ( str(voter["date_of_birth"])
+== str(death_registry.iloc[j]["date_of_birth"])
+)
+address_match = ( str(voter["address"]).strip().lower()
+== str(death_registry.iloc[j]["address"]).strip().lower()
+)
+if name_match and dob_match and address_match: deceased = True
+break
+# Duplicate check
+for j in range(len(voters)): if i == j:
+continue
+other = voters.iloc[j] name_score = similarity(
+voter["name"],
+other["name"]
+)
+address_score = similarity( voter["address"], other["address"]
+)
+phone_match = (
+voter["phone"] == other["phone"]
+)
+dob_match = ( voter["date_of_birth"]
+ 
+
+== other["date_of_birth"]
+)
+if name_score >= 0.70 and ( phone_match
+or (dob_match and address_score >= 0.70)
+):
+duplicate = True break
+# EFRI score score = 0
+if duplicate: score += 40
+if already_voted: score += 30
+if deceased: score += 30
+# Risk level
+if score <= 30:
+risk = "Low Risk" elif score <= 60:
+risk = "Medium Risk" else:
+risk = "High Risk" # Reason
+reasons = [] if duplicate:
+reasons.append("Duplicate evidence") if deceased:
+reasons.append("Deceased registry match") if already_voted:
+reasons.append("Already voted")
+ 
+
+if not reasons:
+reasons.append("No suspicious evidence") report.append({
+"voter_id": voter["voter_id"], "name": voter["name"], "constituency": voter["constituency"], "EFRI_score": score,
+"risk_level": risk, "duplicate_evidence": duplicate, "deceased_match": deceased, "already_voted": already_voted, "reason": ", ".join(reasons)
+})
+return report
+
+3.	DECISION TREE MODEL (backend/ml_model.py – EFRI scoring, training and evaluation section)
+# ... feature extraction (same rules as risk_report.py) omitted ... #
+# EFRI #
+voters["EFRI_score"] = ( voters["duplicate_evidence"] * 40
++ voters["already_voted"] * 30
++ voters["deceased_match"] * 30
+)
+def classify_risk(score): if score <= 30:
+return "Low Risk" elif score <= 60:
+return "Medium Risk" else:
+ 
+
+return "High Risk"
+voters["risk_level"] = voters["EFRI_score"].apply(classify_risk) print("===== ML FEATURE DATA =====")
+print(
+voters[ [
+"voter_id", "duplicate_evidence", "already_voted", "deceased_match", "EFRI_score", "risk_level"
+]
+]
+) #
+# Decision Tree #
+X = voters[ [
+"duplicate_evidence", "already_voted", "deceased_match"
+]
+]
+y = voters["risk_level"]
+model = DecisionTreeClassifier(random_state=42) model.fit(X, y)
+joblib.dump(model, "models/decision_tree.pkl") print("Model saved successfully!")
+print("\n===== DECISION TREE MODEL =====")
+ 
+
+print("Model trained successfully!") print("\nTraining Records:", len(voters)) print("\nRisk Distribution:") print(voters["risk_level"].value_counts()) print("\nSample Predictions:") predictions = model.predict(X)
+for i in range(len(voters)):
+if voters.iloc[i]["EFRI_score"] > 0: print(
+voters.iloc[i]["voter_id"], "→",
+predictions[i]
+)
+print("\n===== MODEL EVALUATION =====")
+accuracy = accuracy_score(y, predictions)
+precision = precision_score(y, predictions, average="weighted", zero_division=0) recall = recall_score(y, predictions, average="weighted", zero_division=0)
+f1 = f1_score(y, predictions, average="weighted", zero_division=0) print("Accuracy:", round(accuracy, 2))
+print("Precision:", round(precision, 2))
+print("Recall:", round(recall, 2))
+print("F1-Score:", round(f1, 2)) print("\nConfusion Matrix:") print(confusion_matrix(y, predictions))
+4.	FLASK WEB APPLICATION (backend/app.py)
+
+from flask import Flask, jsonify, render_template from flask_cors import CORS
+import pandas as pd
+from backend.risk_report import generate_risk_report app = Flask(  name  )
+ 
+
+CORS(app)
+voters = pd.read_csv("dataset/cleaned_voters.csv") @app.route("/")
+def login():
+return render_template("login.html") @app.route("/dashboard")
+def dashboard():
+return render_template("dashboard.html") @app.route("/verification")
+def verification():
+return render_template("verification.html") @app.route("/reports")
+def reports():
+return render_template("reports.html") @app.route("/voters")
+def get_voters(): return jsonify(
+voters.to_dict(orient="records")
+)
+@app.route("/risk-report") def risk_report():
+return jsonify( generate_risk_report()
+)
+if  name	== " main ": app.run(debug=True)
